@@ -11,8 +11,6 @@ import {
 type PortalRole = 'client' | 'staff';
 type AuthMode = 'login' | 'register';
 
-const DEMO_STAFF_CODE = 'sunshine-demo';
-
 const statusLabel: Record<LeadStatus, string> = {
   new: 'Новая',
   'in-progress': 'В работе',
@@ -44,11 +42,16 @@ function formatDate(value: string): string {
 export default function AccountPortal({ initialRole }: { initialRole: PortalRole }) {
   const [role, setRole] = useState<PortalRole>(initialRole);
   const [mode, setMode] = useState<AuthMode>('login');
-  const [session, setSessionState] = useState<LocalSession | null>(() => getSession());
+  const [session, setSessionState] = useState<LocalSession | null>(() => {
+    const storedSession = getSession();
+    return storedSession?.role === 'client' ? storedSession : null;
+  });
   const [name, setName] = useState('');
   const [phone, setPhone] = useState('');
   const [password, setPassword] = useState('');
-  const [staffCode, setStaffCode] = useState('');
+  const [staffPassword, setStaffPassword] = useState('');
+  const [staffAuthLoading, setStaffAuthLoading] = useState(initialRole === 'staff');
+  const [staffSubmitting, setStaffSubmitting] = useState(false);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
   const [leads, setLeads] = useState<Lead[]>(() => getLeads());
@@ -69,6 +72,37 @@ export default function AccountPortal({ initialRole }: { initialRole: PortalRole
     setRole(initialRole);
     setError('');
     setSuccess('');
+  }, [initialRole]);
+
+  useEffect(() => {
+    if (initialRole !== 'staff') {
+      setStaffAuthLoading(false);
+      return;
+    }
+
+    let cancelled = false;
+    setStaffAuthLoading(true);
+    fetch('/api/auth', { method: 'GET', credentials: 'same-origin', cache: 'no-store' })
+      .then(async (response) => {
+        const result = await response.json().catch(() => ({})) as { authenticated?: boolean; message?: string };
+        if (cancelled) return;
+        if (response.ok && result.authenticated) {
+          setSessionState({ role: 'staff', name: 'Сотрудник Sunshine' });
+          setError('');
+        } else {
+          if (getSession()?.role === 'staff') clearSession();
+          setSessionState((current) => current?.role === 'staff' ? null : current);
+          if (response.status === 503 && result.message) setError(result.message);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setError('Не удалось проверить вход. Проверьте подключение и настройки сервера.');
+      })
+      .finally(() => {
+        if (!cancelled) setStaffAuthLoading(false);
+      });
+
+    return () => { cancelled = true; };
   }, [initialRole]);
 
   const ownLeads = useMemo(() => {
@@ -122,13 +156,27 @@ export default function AccountPortal({ initialRole }: { initialRole: PortalRole
     setError('');
     setSuccess('');
     if (role === 'staff') {
-      if (staffCode !== DEMO_STAFF_CODE) {
-        setError('Код не подошёл. Для демонстрационного входа используйте sunshine-demo.');
-        return;
+      setStaffSubmitting(true);
+      try {
+        const response = await fetch('/api/auth', {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ password: staffPassword }),
+        });
+        const result = await response.json().catch(() => ({})) as { ok?: boolean; message?: string };
+        if (!response.ok || !result.ok) {
+          setError(result.message || 'Не удалось выполнить вход. Проверьте пароль.');
+          return;
+        }
+        const nextSession: LocalSession = { role: 'staff', name: 'Сотрудник Sunshine' };
+        setSessionState(nextSession);
+        setStaffPassword('');
+      } catch {
+        setError('Не удалось связаться с сервером авторизации.');
+      } finally {
+        setStaffSubmitting(false);
       }
-      const nextSession: LocalSession = { role: 'staff', name: 'Сотрудник Sunshine' };
-      setSession(nextSession);
-      setSessionState(nextSession);
       return;
     }
     if (mode === 'register') await registerClient();
@@ -136,10 +184,13 @@ export default function AccountPortal({ initialRole }: { initialRole: PortalRole
   };
 
   const logout = () => {
+    if (role === 'staff') {
+      void fetch('/api/auth', { method: 'DELETE', credentials: 'same-origin' }).catch(() => undefined);
+    }
     clearSession();
     setSessionState(null);
     setPassword('');
-    setStaffCode('');
+    setStaffPassword('');
     setMode('login');
     setSuccess('Вы вышли из аккаунта.');
   };
@@ -195,15 +246,15 @@ export default function AccountPortal({ initialRole }: { initialRole: PortalRole
           <div className="account-role-switch"><button type="button" onClick={() => { setRole('client'); setError(''); window.location.hash = 'client'; }} className={role === 'client' ? 'is-active' : ''}>Клиент</button><button type="button" onClick={() => { setRole('staff'); setError(''); window.location.hash = 'staff'; }} className={role === 'staff' ? 'is-active' : ''}>Сотрудник</button></div>
           {role === 'client' && <div className="account-mode-switch"><button type="button" onClick={() => { setMode('login'); setError(''); }} className={mode === 'login' ? 'is-active' : ''}>Войти</button><button type="button" onClick={() => { setMode('register'); setError(''); }} className={mode === 'register' ? 'is-active' : ''}>Создать аккаунт</button></div>}
           <form className="account-auth-form" onSubmit={submitAuth}>
-            {role === 'staff' ? <label>Код доступа сотрудника<input type="password" value={staffCode} onChange={(event) => setStaffCode(event.target.value)} placeholder="Введите код доступа" required /></label> : <>
+            {role === 'staff' ? <label>Пароль сотрудника<input type="password" value={staffPassword} onChange={(event) => setStaffPassword(event.target.value)} placeholder="Введите пароль из STAFF_PASSWORD" autoComplete="current-password" required /></label> : <>
               {mode === 'register' && <label>Ваше имя<input value={name} onChange={(event) => setName(event.target.value)} placeholder="Имя и фамилия" autoComplete="name" required /></label>}
               <label>Номер телефона<input type="tel" inputMode="tel" value={phone} onChange={(event) => setPhone(event.target.value)} placeholder="+7 900 000-00-00" autoComplete="tel" required /></label>
               <label>Пароль<input type="password" value={password} onChange={(event) => setPassword(event.target.value)} placeholder="Не менее 6 символов" autoComplete={mode === 'register' ? 'new-password' : 'current-password'} required minLength={6} /></label>
             </>}
             {error && <div className="account-error">{error}</div>}
-            <button className="account-primary account-primary--wide" type="submit">{role === 'staff' ? 'Войти в кабинет сотрудника' : mode === 'register' ? 'Создать аккаунт' : 'Войти'} <ArrowUpRight size={17} /></button>
+            <button className="account-primary account-primary--wide" type="submit" disabled={role === 'staff' && (staffSubmitting || staffAuthLoading)}>{role === 'staff' ? staffAuthLoading ? 'Проверяем сессию…' : staffSubmitting ? 'Выполняем вход…' : 'Войти в кабинет сотрудника' : mode === 'register' ? 'Создать аккаунт' : 'Войти'} <ArrowUpRight size={17} /></button>
           </form>
-          {role === 'staff' && <p className="account-demo-code">Демо-код для просмотра: <strong>sunshine-demo</strong>. Перед публикацией замените его серверной авторизацией.</p>}
+          {role === 'staff' && <p className="account-demo-code">Пароль задаётся на сервере через переменную окружения <strong>STAFF_PASSWORD</strong>. Значение не попадает в браузер и репозиторий.</p>}
           {success && <p className="account-auth-success">{success}</p>}
           <div className="account-auth-foot">Нужна помощь? <a href="tel:+79090006944">+7 909 000-69-44</a></div>
         </div>
