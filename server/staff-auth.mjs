@@ -2,7 +2,7 @@ import { createHmac, timingSafeEqual } from 'node:crypto';
 
 export const STAFF_COOKIE_NAME = 'sunshine_staff_session';
 export const STAFF_SESSION_SECONDS = 12 * 60 * 60;
-const MIN_PASSWORD_LENGTH = 12;
+const MIN_PASSWORD_LENGTH = 6;
 const MIN_SESSION_SECRET_LENGTH = 32;
 
 export function getStaffAuthConfig(env = process.env) {
